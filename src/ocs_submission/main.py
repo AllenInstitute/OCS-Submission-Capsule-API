@@ -68,12 +68,18 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="Workflow modality, required with every input source",
     )
-    common.add_argument("--email", "-e", help="Email address for OCS job notifications and run summary emails")
     common.add_argument(
         "--force-submission",
         choices=["alignment", "post-alignment"],
         help="Submit alignment or post-alignment regardless of its current status",
     )
+    common.add_argument(
+        "--processing-queue",
+        choices=("LOW", "NORMAL", "HIGH"),
+        default="NORMAL",
+        help="OCS execution priority (default: NORMAL)",
+    )
+    common.add_argument("--email", "-e", help="Email address for OCS job notifications and run summary emails")
     common.add_argument(
         "--audit",
         choices=("true", "false"),
@@ -133,6 +139,7 @@ def main() -> None:
         ]
 
     dry_run = args.dry_run == "true"
+    logger.info("Processing queue: %s", args.processing_queue)
     if dry_run:
         logger.info("Dry run mode enabled. Submission commands will not be executed.")
 
@@ -168,6 +175,7 @@ def main() -> None:
         config=config,
         email=args.email,
         force_submission=args.force_submission,
+        processing_queue=args.processing_queue,
         dry_run=dry_run,
         use_fastq_names=use_fastq_names,
         group_by_load_name=bool(args.load_names),

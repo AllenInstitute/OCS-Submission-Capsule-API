@@ -25,6 +25,8 @@ EXPECTED_ALIGNMENT_COMMAND_ARGS = [
     "3492_A01",
     "--notify",
     EMAIL,
+    "--execution-priority",
+    "NORMAL",
 ]
 EXPECTED_POSTALIGN_COMMAND_ARGS = [
     "ocs",
@@ -35,6 +37,8 @@ EXPECTED_POSTALIGN_COMMAND_ARGS = [
     "10x_multiome_qc",
     "--load-names",
     "3492_A01",
+    "--execution-priority",
+    "NORMAL",
 ]
 
 
@@ -82,6 +86,7 @@ def _expected_manifest_row(
         "align_status": "NOT COMPLETED",
         "postalign_status": "NOT COMPLETED",
         "force_submission": None,
+        "processing_queue": "NORMAL",
         "dry_run": True,
         "notify_email": EMAIL,
         "align_should_execute": align_should_execute,
@@ -232,7 +237,13 @@ def test_build_ocs_command_args_renders_template_values(config, make_fastq_recor
         command_template=template,
     )
 
-    assert command_args == [*EXPECTED_ALIGNMENT_COMMAND_ARGS, "--addopts", "--chemistry ARC-v1"]
+    assert command_args == [
+        *EXPECTED_ALIGNMENT_COMMAND_ARGS[:-2],
+        "--addopts",
+        "--chemistry ARC-v1",
+        "--execution-priority",
+        "NORMAL",
+    ]
     assert spacing == 180
 
 
@@ -283,6 +294,8 @@ def test_build_ocs_command_args_renders_probe_set_execution_vcpus_and_valueless_
         "--execution-vcpus",
         "180",
         "--no-value",
+        "--execution-priority",
+        "NORMAL",
     ]
     assert spacing == 60
 
@@ -308,7 +321,7 @@ def test_build_ocs_command_args_uses_shared_organism_probe_set(config, make_fast
         command_template=template,
     )
 
-    assert command_args == ["ocs", "--probe-set", "human_probe_set"]
+    assert command_args == ["ocs", "--probe-set", "human_probe_set", "--execution-priority", "NORMAL"]
 
 
 def test_build_ocs_command_args_uses_empty_values_for_unknown_chemistry_and_probe_set(config, make_fastq_record):
@@ -329,7 +342,18 @@ def test_build_ocs_command_args_uses_empty_values_for_unknown_chemistry_and_prob
         command_template=template,
     )
 
-    assert command_args == ["ocs", "fastqs", "align", "tenx-arc", "--chemistry", "", "--probe-set", ""]
+    assert command_args == [
+        "ocs",
+        "fastqs",
+        "align",
+        "tenx-arc",
+        "--chemistry",
+        "",
+        "--probe-set",
+        "",
+        "--execution-priority",
+        "NORMAL",
+    ]
 
 
 def test_build_ocs_command_args_uses_all_reference_fallback(config, make_fastq_record):
@@ -344,7 +368,7 @@ def test_build_ocs_command_args_uses_all_reference_fallback(config, make_fastq_r
         command_template=template,
     )
 
-    assert "human_all_ref" in command_args
+    assert command_args[command_args.index("--reference-names") + 1] == "human_all_ref"
 
 
 @pytest.mark.parametrize(
@@ -377,7 +401,7 @@ def test_build_ocs_command_args_uses_library_prep_specific_reference(
         command_template=template,
     )
 
-    assert expected_reference_name in command_args
+    assert command_args[command_args.index("--reference-names") + 1] == expected_reference_name
 
 
 def test_build_ocs_command_args_requires_library_prep_specific_reference(config, make_fastq_record):
@@ -699,6 +723,45 @@ def test_build_ocs_job_submission_command_can_schedule_post_alignment(config, ma
     assert_frame_equal(result, expected)
 
 
+@pytest.mark.parametrize(
+    "processing_queue",
+    [
+        pytest.param("LOW", id="low"),
+        pytest.param("NORMAL", id="normal"),
+        pytest.param("HIGH", id="high"),
+    ],
+)
+@pytest.mark.parametrize(
+    "align_status, stage",
+    [
+        pytest.param("NOT COMPLETED", "align", id="alignment"),
+        pytest.param("COMPLETED", "postalign", id="post_alignment"),
+    ],
+)
+def test__build_ocs_job_submission_command__records_processing_queue(
+    config, make_fastq_record, processing_queue, align_status, stage
+):
+    """Build each MTX stage command with the selected queue and record it in the manifest."""
+    record = make_fastq_record(align_status=align_status)
+
+    result = build_ocs_job_submission_command(
+        fastq_records_df=pd.DataFrame([vars(record)]),
+        modality="MTX",
+        config=config,
+        email=EMAIL,
+        force_submission=None,
+        dry_run=True,
+        processing_queue=processing_queue,
+    )
+
+    assert result.at[0, f"{stage}_should_execute"]
+    other_stage = "postalign" if stage == "align" else "align"
+    assert not result.at[0, f"{other_stage}_should_execute"]
+    assert result.at[0, "processing_queue"] == processing_queue
+    assert result.at[0, f"{stage}_command_args"][-2:] == ["--execution-priority", processing_queue]
+    assert result.at[0, f"{stage}_command"].endswith(f"--execution-priority {processing_queue}")
+
+
 def test_build_ocs_job_submission_command_handles_mixed_rows(config, make_fastq_record):
     records = [
         make_fastq_record(fastq_name="needs-align"),
@@ -817,7 +880,9 @@ def test_build_ocs_job_submission_command_requires_every_fastq_in_load_to_comple
         group_by_load_name=True,
     )
 
-    assert not result["align_should_execute"].any()
+    assert result["load_name"].tolist() == ["3492_A01"]
+    assert not result.at[0, "align_should_execute"]
+    assert result.at[0, "align_command_args"] is None
 
 
 def test_build_ocs_job_submission_command_requires_every_fastq_in_load_to_complete_alignment(
@@ -861,10 +926,11 @@ def test_build_ocs_job_submission_command_requires_every_fastq_in_load_to_comple
         group_by_load_name=True,
     )
 
-    postalignment_commands = result.loc[result["postalign_should_execute"], "postalign_command_args"]
-
-    assert len(postalignment_commands) == 1
-    command = postalignment_commands.iloc[0]
+    assert result["load_name"].tolist() == ["BLOCKED_LOAD", "ELIGIBLE_LOAD"]
+    assert not result.at[0, "postalign_should_execute"]
+    assert result.at[0, "postalign_command_args"] is None
+    assert result.at[1, "postalign_should_execute"]
+    command = result.at[1, "postalign_command_args"]
     assert command[command.index("--load-names") + 1] == "ELIGIBLE_LOAD"
 
 

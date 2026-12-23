@@ -55,7 +55,7 @@ def test__main__batch_dry_run_uses_common_parameters(monkeypatch, workflow, audi
         "argv",
         (
             "ocs-submission --modality MTX --batch-name-from-vendor MTX-32013 "
-            "--force-submission alignment --batch-processing true "
+            "--force-submission alignment --processing-queue HIGH --batch-processing true "
             f"--email {EMAIL} --dry-run true"
         ).split()
         + audit_arguments,
@@ -69,6 +69,8 @@ def test__main__batch_dry_run_uses_common_parameters(monkeypatch, workflow, audi
     rows = pd.read_json(manifest)
     assert len(rows) == 1
     assert rows["force_submission"].tolist() == ["alignment"]
+    assert rows["processing_queue"].tolist() == ["HIGH"]
+    assert rows.at[0, "align_command_args"][-2:] == ["--execution-priority", "HIGH"]
     assert rows["notify_email"].tolist() == [EMAIL]
     assert rows["dry_run"].all()
     main.send_audit_email.assert_not_called()
@@ -130,14 +132,8 @@ def test__main__requires_modality_for_each_input_source(monkeypatch, capsys, wor
     assert not manifest.exists()
 
 
-@pytest.mark.parametrize(
-    "batch_arguments",
-    [
-        pytest.param(["--batch-processing", "true"], id="use_fastq_names"),
-    ],
-)
-def test__parse_args__batch_requires_batch_name(monkeypatch, capsys, batch_arguments):
-    monkeypatch.setattr(sys, "argv", ["ocs-submission", "--modality", "MTX", *batch_arguments])
+def test__parse_args__batch_requires_batch_name(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["ocs-submission", "--modality", "MTX", "--batch-processing", "true"])
 
     with pytest.raises(SystemExit, match="2"):
         main.parse_args()
@@ -146,30 +142,46 @@ def test__parse_args__batch_requires_batch_name(monkeypatch, capsys, batch_argum
 
 
 @pytest.mark.parametrize(
-    "common_arguments, dry_run",
+    "arguments, source, loader_arguments, row_count, common_arguments, dry_run, processing_queue",
     [
-        pytest.param(["--dry-run", "true"], True, id="dry_run"),
-        pytest.param(["--dry-run", "false"], False, id="submit"),
-        pytest.param(["--audit", "false", "--batch-processing", "false"], False, id="batch_options_disabled"),
-    ],
-)
-@pytest.mark.parametrize(
-    "arguments, source, loader_arguments, row_count",
-    [
-        pytest.param(["--ocs-tracker-exporter", "tracker.csv"], "exporter", "tracker.csv", 3, id="tracker"),
+        pytest.param(
+            ["--ocs-tracker-exporter", "tracker.csv"],
+            "exporter",
+            "tracker.csv",
+            3,
+            ["--dry-run", "true"],
+            True,
+            "NORMAL",
+            id="tracker_dry_run",
+        ),
         pytest.param(
             ["--fastq-names", "  NW-MX32013-2, NW-MX32021-10  "],
             "fastq_names",
             ["NW-MX32013-2", "NW-MX32021-10"],
             2,
-            id="fastq",
+            ["--processing-queue", "LOW", "--dry-run", "true"],
+            True,
+            "LOW",
+            id="fastq_low_priority",
         ),
-        pytest.param(["--load-names", "3796_A01"], "load_names", ["3796_A01"], 1, id="load"),
+        pytest.param(
+            ["--load-names", "3796_A01"],
+            "load_names",
+            ["3796_A01"],
+            1,
+            ["--dry-run", "false"],
+            False,
+            "NORMAL",
+            id="load_submit",
+        ),
         pytest.param(
             ["--ocs-tracker-exporter", "tracker.csv", "--load-names", "ignored", "--fastq-names", "ignored"],
             "exporter",
             "tracker.csv",
             3,
+            ["--audit", "false", "--batch-processing", "false"],
+            False,
+            "NORMAL",
             id="tracker_ignores_other_sources",
         ),
         pytest.param(
@@ -177,12 +189,15 @@ def test__parse_args__batch_requires_batch_name(monkeypatch, capsys, batch_argum
             "load_names",
             ["3796_A01"],
             1,
+            ["--dry-run", "true"],
+            True,
+            "NORMAL",
             id="load_ignores_fastq_source",
         ),
     ],
 )
 def test__main__backlog_uses_common_parameters(
-    monkeypatch, workflow, arguments, source, loader_arguments, row_count, common_arguments, dry_run
+    monkeypatch, workflow, arguments, source, loader_arguments, row_count, common_arguments, dry_run, processing_queue
 ):
     loaders, manifest = workflow
     monkeypatch.setattr(
@@ -205,11 +220,14 @@ def test__main__backlog_uses_common_parameters(
     assert rows["modality"].tolist() == ["MTX"] * row_count
     assert rows["notify_email"].tolist() == [EMAIL] * row_count
     assert rows["dry_run"].tolist() == [dry_run] * row_count
+    assert rows["processing_queue"].tolist() == [processing_queue] * row_count
     assert rows["force_submission"].isna().all()
+    assert rows["align_should_execute"].any()
     for row in rows.loc[rows["align_should_execute"]].itertuples():
         flag = "--fastq-names" if source == "fastq_names" else "--load-names"
         name = row.fastq_name if source == "fastq_names" else row.load_name
         assert row.align_command_args[row.align_command_args.index(flag) + 1] == name
+        assert row.align_command_args[-2:] == ["--execution-priority", processing_queue]
     main.send_audit_email.assert_not_called()
     if dry_run:
         main.send_command_summary_email.assert_not_called()
@@ -217,34 +235,49 @@ def test__main__backlog_uses_common_parameters(
         assert main.send_command_summary_email.call_args.kwargs["notify_email"] == EMAIL
 
 
-@pytest.mark.parametrize(
-    "option, expected_force_submission, audit_expected",
-    [
-        pytest.param(["--force-submission", "alignment"], "alignment", False, id="force_submission"),
-        pytest.param(["--audit", "true"], None, True, id="audit"),
-    ],
-)
-def test__main__backlog_accepts_force_submission_and_audit(
-    monkeypatch, workflow, option, expected_force_submission, audit_expected
-):
-    _, manifest = workflow
+def test__main__backlog_accepts_force_submission(monkeypatch, workflow):
+    """Force backlog alignment when OCS reports alignment complete."""
+    loaders, manifest = workflow
+    loaders["fastq_names"].return_value.loc[:, "align_status"] = "COMPLETED"
     monkeypatch.setattr(
         sys,
         "argv",
-        ["ocs-submission", "--modality", "MTX", "--fastq-names", "NW-MX32013-2", "--email", EMAIL, *option],
+        [
+            "ocs-submission",
+            "--modality",
+            "MTX",
+            "--fastq-names",
+            "NW-MX32013-2",
+            "--email",
+            EMAIL,
+            "--force-submission",
+            "alignment",
+        ],
     )
 
     main.main()
 
     rows = pd.read_json(manifest)
-    if expected_force_submission:
-        assert rows["force_submission"].iloc[0] == expected_force_submission
-    else:
-        assert rows["force_submission"].isna().all()
-    if audit_expected:
-        assert main.send_audit_email.call_args_list == [call("MTX-32013", EMAIL), call("MTX-32021", EMAIL)]
-    else:
-        main.send_audit_email.assert_not_called()
+    assert rows["force_submission"].tolist() == ["alignment", "alignment"]
+    assert rows["align_should_execute"].all()
+    assert not rows["postalign_should_execute"].any()
+    main.send_audit_email.assert_not_called()
+
+
+def test__main__backlog_accepts_audit(monkeypatch, workflow):
+    """Audit each batch represented in a backlog manifest when requested."""
+    _, manifest = workflow
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ocs-submission", "--modality", "MTX", "--fastq-names", "NW-MX32013-2", "--email", EMAIL, "--audit", "true"],
+    )
+
+    main.main()
+
+    rows = pd.read_json(manifest)
+    assert rows["force_submission"].isna().all()
+    assert main.send_audit_email.call_args_list == [call("MTX-32013", EMAIL), call("MTX-32021", EMAIL)]
 
 
 @pytest.mark.parametrize(
@@ -314,6 +347,24 @@ def test__parse_args__help_lists_common_parameters(monkeypatch, capsys):
     batch_help = help_text.split("Batch Processing:")[1].split("Backlog or Resequencing Runs:")[0]
     common_help = help_text.split("Common Parameters:")[1]
     assert "--modality" not in batch_help
-    for option in ("--modality", "--force-submission", "--audit"):
+    for option in ("--modality", "--force-submission", "--processing-queue", "--audit"):
         assert option not in batch_help
         assert option in common_help
+    assert (
+        common_help.index("--force-submission") < common_help.index("--processing-queue") < common_help.index("--email")
+    )
+    assert "--processing-queue {LOW,NORMAL,HIGH}" in common_help
+
+
+def test__parse_args__rejects_unknown_processing_queue(monkeypatch, capsys):
+    """Reject a queue outside the three supported CLI choices."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ocs-submission", "--modality", "MTX", "--fastq-names", "NW-MX32013-2", "--processing-queue", "URGENT"],
+    )
+
+    with pytest.raises(SystemExit, match="2"):
+        main.parse_args()
+
+    assert "invalid choice: 'URGENT'" in capsys.readouterr().err

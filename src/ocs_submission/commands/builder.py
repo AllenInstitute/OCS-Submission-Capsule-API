@@ -31,6 +31,7 @@ COMMAND_RECORD_COLUMNS = [
     "modality",
     *(stage.fastq_status_column for stage in Stage),
     "force_submission",
+    "processing_queue",
     "dry_run",
     "notify_email",
     *(f"{stage.ocs_stage_name}_{field}" for stage in JOB_STAGES for field in JOB_RECORD_FIELDS),
@@ -157,6 +158,7 @@ def build_ocs_command_args(
     email: str,
     command_template: dict,
     use_fastq_names: bool = False,
+    processing_queue: str = "NORMAL",
 ) -> tuple[list[str], int]:
     """
     Build a command for one fastq sample from a command template.
@@ -168,6 +170,7 @@ def build_ocs_command_args(
     email: The notification email address for OCS.
     command_template: The base command, arguments, and wait time from the config.
     use_fastq_names: Whether to use fastq sample names instead of load names in commands.
+    processing_queue: The OCS execution priority.
 
     Returns:
     Return command arguments and the wait time before the next command. Raise an error when
@@ -204,6 +207,7 @@ def build_ocs_command_args(
         command_args.append(argument["flag"].format(**command_template_field_values))
         if "value" in argument:
             command_args.append(argument["value"].format(**command_template_field_values))
+    command_args.extend(["--execution-priority", processing_queue])
     return command_args, command_template["spacing"]
 
 
@@ -214,6 +218,7 @@ def build_alignment_job_command_record(
     email: str,
     force_submission: str | None,
     use_fastq_names: bool = False,
+    processing_queue: str = "NORMAL",
 ) -> dict:
     """
     Create an alignment command only after fastq sample ingest is complete.
@@ -227,6 +232,7 @@ def build_alignment_job_command_record(
     email: The notification email address for OCS.
     force_submission: Set to "alignment" to run alignment even if it would normally be skipped.
     use_fastq_names: Whether to use fastq sample names instead of load names in commands.
+    processing_queue: The OCS execution priority.
 
     Returns:
     Return alignment fields for one manifest row. Leave command fields empty when alignment is
@@ -268,6 +274,7 @@ def build_alignment_job_command_record(
                 email=email,
                 command_template=align_command_config,
                 use_fastq_names=use_fastq_names,
+                processing_queue=processing_queue,
             )
 
     return {
@@ -291,6 +298,7 @@ def build_post_alignment_job_command_record(
     force_submission: str | None,
     alignment_should_execute: bool,
     use_fastq_names: bool = False,
+    processing_queue: str = "NORMAL",
 ) -> dict:
     """
     Build a post-alignment command only after alignment is complete.
@@ -304,6 +312,7 @@ def build_post_alignment_job_command_record(
         be skipped.
     alignment_should_execute: Whether alignment is scheduled in the same pass.
     use_fastq_names: Whether to use fastq sample names instead of load names in commands.
+    processing_queue: The OCS execution priority.
 
     Returns:
     Return post-alignment fields for one manifest row. Leave command fields empty when
@@ -348,6 +357,7 @@ def build_post_alignment_job_command_record(
                 email=email,
                 command_template=postalign_template,
                 use_fastq_names=use_fastq_names,
+                processing_queue=processing_queue,
             )
 
     return {
@@ -372,6 +382,7 @@ def build_ocs_job_submission_command(
     dry_run: bool,
     use_fastq_names: bool = False,
     group_by_load_name: bool = False,
+    processing_queue: str = "NORMAL",
 ) -> pd.DataFrame:
     """
     Build the submission manifest with one row per fastq sample or requested load.
@@ -385,6 +396,7 @@ def build_ocs_job_submission_command(
     dry_run: Whether this run is a dry run (recorded on each row).
     use_fastq_names: Whether to use fastq sample names instead of load names in commands.
     group_by_load_name: Whether the fastq samples in each load should produce one command per load.
+    processing_queue: The OCS execution priority recorded on each row.
 
     Returns:
     A dataframe ready for submission, with one row per fastq sample or requested load.
@@ -436,6 +448,7 @@ def build_ocs_job_submission_command(
             email=email,
             force_submission=force_submission,
             use_fastq_names=use_fastq_names,
+            processing_queue=processing_queue,
         )
 
         postalign_record = build_post_alignment_job_command_record(
@@ -446,6 +459,7 @@ def build_ocs_job_submission_command(
             force_submission=force_submission,
             alignment_should_execute=alignment_record["align_should_execute"],
             use_fastq_names=use_fastq_names,
+            processing_queue=processing_queue,
         )
 
         shared_record = {
@@ -460,6 +474,7 @@ def build_ocs_job_submission_command(
             "align_status": command_record.align_status,
             "postalign_status": command_record.postalign_status,
             "force_submission": force_submission,
+            "processing_queue": processing_queue,
             "dry_run": dry_run,
             "notify_email": email,
         }

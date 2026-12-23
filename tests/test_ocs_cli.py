@@ -18,19 +18,18 @@ from ocs_submission.integrations.ocs_cli import execute_ocs_submission_commands,
         pytest.param("--fastq-names", "NW-MX32013-2", id="fastq_name"),
     ],
 )
-def test__execute_ocs_submission_commands__logs_command_input_name(caplog, make_fastq_record, input_flag, input_name):
-    command_args = ["ocs", "fastqs", "postalign", "tenx-arc", input_flag, input_name]
-    manifest = pd.DataFrame(
-        [
-            {
-                **vars(make_fastq_record()),
-                "align_should_execute": False,
-                "postalign_should_execute": True,
-                "dry_run": True,
-                "postalign_command": " ".join(command_args),
-                "postalign_command_args": command_args,
-            }
-        ]
+def test__execute_ocs_submission_commands__logs_command_input_name(
+    caplog, config, make_fastq_record, input_flag, input_name
+):
+    manifest = build_ocs_job_submission_command(
+        fastq_records_df=pd.DataFrame([vars(make_fastq_record(align_status="COMPLETED"))]),
+        modality="MTX",
+        config=config,
+        email="test@example.org",
+        force_submission=None,
+        dry_run=True,
+        use_fastq_names=input_flag == "--fastq-names",
+        processing_queue="HIGH",
     )
 
     with (
@@ -40,6 +39,7 @@ def test__execute_ocs_submission_commands__logs_command_input_name(caplog, make_
         execute_ocs_submission_commands(manifest, job_limit=10)
 
     assert f"Dry run postalign for {input_name}:" in caplog.text
+    assert "--execution-priority HIGH" in caplog.text
     execute.assert_not_called()
 
 
@@ -118,6 +118,7 @@ def test__execute_ocs_submission_commands__records_submission_result(
         email="test@example.org",
         force_submission=None,
         dry_run=False,
+        processing_queue="HIGH",
     )
     response = subprocess.CompletedProcess(
         args=[],
@@ -131,6 +132,7 @@ def test__execute_ocs_submission_commands__records_submission_result(
     ):
         result = execute_ocs_submission_commands(manifest, job_limit=10)
 
+    assert manifest.at[0, f"{stage}_command_args"][-2:] == ["--execution-priority", "HIGH"]
     execute.assert_called_once_with(manifest.at[0, f"{stage}_command_args"])
     assert result is manifest
     assert result.at[0, f"{stage}_submission_success"] == success
@@ -159,7 +161,7 @@ def test__execute_ocs_submission_commands__records_command_failure(config, make_
     ):
         result = execute_ocs_submission_commands(manifest, job_limit=10)
 
-    assert not result.at[0, "align_submission_success"]
+    assert result.at[0, "align_submission_success"] is False
     assert result.at[0, "align_demand_id"] is None
     assert result.at[0, "align_error_message"].startswith("Command execution failed:")
     assert result.at[0, "align_executed_at"]

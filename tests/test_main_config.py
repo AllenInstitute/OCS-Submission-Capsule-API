@@ -122,3 +122,4 @@ def test_default_command_config_renders_without_unresolved_placeholders(
 
     assert spacing > 0
     assert all("{" not in argument and "}" not in argument for argument in command_args)
+    assert command_args.count("--execution-priority") == 1
