@@ -32,7 +32,7 @@ from ocs_submission.audit import audit
         ),
     ],
 )
-def test__run_audit__uses_modality_query_and_rules(
+def test__run_audit__selects_modality_query_and_auditor(
     batch_name,
     expected_sql_marker,
     expected_auditor,

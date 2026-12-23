@@ -100,11 +100,14 @@ def test__load_fastq_records_df_from_load_names__returns_fastq_samples(fastq_rec
         patch(
             "ocs_submission.inputs.fastq_records.query_metadata", autospec=True, return_value=metadata
         ) as query_metadata,
-        patch("ocs_submission.inputs.fastq_records.get_latest_results", autospec=True, return_value=statuses),
+        patch(
+            "ocs_submission.inputs.fastq_records.get_latest_results", autospec=True, return_value=statuses
+        ) as get_latest_results,
     ):
         result = load_fastq_records_df_from_load_names(["3492_A01", "3796_A01"], "MTX")
 
     query_metadata.assert_called_once_with(load_name_list=["3492_A01", "3796_A01"])
+    get_latest_results.assert_called_once_with(fastq_name_list=["NW-MX32013-2", "NW-MX32021-10"])
     expected = fastq_records.set_index("fastq_name", drop=False)
     expected["ingest_status"] = "COMPLETED"
     expected.loc["NW-MX32013-2", "align_status"] = "COMPLETED"
